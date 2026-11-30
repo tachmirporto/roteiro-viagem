@@ -1621,6 +1621,9 @@ function atualizarHeader(){
   hd.textContent=`${fmtD(META.inicio)} → ${fmtD(ultimoFim)} (${usados} dias) · ${totalDestinos} destinos · Orçamento R$${(META.orcamento/1000).toFixed(0)}mil`;
 }
 
+function setStatusCarga(msg){
+  const pg=$('#pages'); if(pg) pg.innerHTML=`<div class="pg on"><div class="info">⏳ ${msg}</div></div>`;
+}
 function renderApp(){
   atualizarHeader();
   const tabsEl=$('#tabs'), pagesEl=$('#pages');
@@ -1631,7 +1634,8 @@ function renderApp(){
     tab.onclick=()=>{abaAtiva=id;document.querySelectorAll('.tab').forEach(t=>t.classList.remove('on'));document.querySelectorAll('.pg').forEach(p=>p.classList.remove('on'));tab.classList.add('on');$('#pg-'+id).classList.add('on')};
     tabsEl.appendChild(tab);
     const pg=el(`<div class="pg ${isOn?'on':''}" id="pg-${id}"></div>`);
-    pg.appendChild(fn());
+    try{ pg.appendChild(fn()); }
+    catch(err){ console.error('Erro ao montar aba',id,err); pg.appendChild(el(`<div class="info"><b>⚠ Erro ao montar esta aba:</b> ${String(err&&err.message||err)}</div>`)); }
     pagesEl.appendChild(pg);
   });
 }
@@ -1660,13 +1664,17 @@ let GASTOS_REALIZADOS = [];
 
 async function carregarDoFirestore(){
   try{
-    const snap = await getDocs(collection(dbFs,'paises'));
-    if(snap.empty){
-      // Primeira vez nesta versão: copia o roteiro ATUAL (coleções originais) para as coleções próprias.
+    // Primeira vez nesta versão (ou cópia anterior interrompida): copia o roteiro ATUAL das coleções
+    // originais para as coleções próprias. Só considera concluída quando o marcador 'copia_ok' existe.
+    const marc = await getDoc(doc(dbFs,'config','copia_ok'));
+    if(!marc.exists()){
+      setStatusCarga('Copiando o roteiro atual para a versão Mediterrâneo… aguarde, não feche a página.');
       const copiou = await copiarDoOriginal();
-      if(!copiou){ await semear(); return; }
-      return carregarDoFirestore();
+      if(!copiou) await semear();
+      await setDoc(doc(dbFs,'config','copia_ok'), {em:new Date().toISOString(), origem: copiou?'original':'embutido'});
     }
+    const snap = await getDocs(collection(dbFs,'paises'));
+    if(snap.empty){ await semear(); return; }
     // Reconstituir PAISES_DB e respeitar a ordem salva em paises_index
     const novoDb = {};
     snap.forEach(d=>{ novoDb[d.id] = d.data(); });
@@ -1678,6 +1686,9 @@ async function carregarDoFirestore(){
     }
     Object.keys(PAISES_DB).forEach(k=>delete PAISES_DB[k]);
     Object.assign(PAISES_DB, novoDb);
+    // Garante consistência: remove do índice ids sem dados e acrescenta países que não estão no índice.
+    for(let i=PAISES_INDEX.length-1;i>=0;i--) if(!PAISES_DB[PAISES_INDEX[i]]) PAISES_INDEX.splice(i,1);
+    Object.keys(PAISES_DB).forEach(k=>{ if(!PAISES_INDEX.includes(k)) PAISES_INDEX.push(k); });
     if(metaSnap.exists()) Object.assign(META, metaSnap.data());
 
     // Vacinas
@@ -1726,14 +1737,14 @@ async function copiarDoOriginal(){
     const orig=(c)=>fbCollection(dbFs,c);
     const ps=await getDocs(orig('paises'));
     if(ps.empty) return false;
-    for(const d of ps.docs) await setDoc(doc(dbFs,'paises',d.id), d.data());
+    await Promise.all(ps.docs.map(d=>setDoc(doc(dbFs,'paises',d.id), d.data())));
     for(const nome of ['meta','paises_index','prep_index','talvez']){
       const r=await getDoc(fbDoc(dbFs,'config',nome));
       if(r.exists()) await setDoc(doc(dbFs,'config',nome), r.data());
     }
     for(const c of ['vacinas','prep']){
       const sn=await getDocs(orig(c));
-      for(const d of sn.docs) await setDoc(doc(dbFs,c,d.id), d.data());
+      await Promise.all(sn.docs.map(d=>setDoc(doc(dbFs,c,d.id), d.data())));
     }
     return true;
   }catch(e){ console.error('Erro ao copiar do roteiro original:',e); return false; }
@@ -1751,6 +1762,7 @@ async function semear(){
 }
 
 (async()=>{
+  setStatusCarga('Carregando roteiro…');
   await carregarDoFirestore();
   migrarDatasCidades();
   renderApp();
