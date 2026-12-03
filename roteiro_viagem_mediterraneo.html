@@ -1512,6 +1512,9 @@ function pageRoteiroDetalhado(){
       await setDoc(doc(dbFs,'config','meta'), META);
       await setDoc(doc(dbFs,'config','paises_index'), {ordem: PAISES_INDEX});
       for(const id of PAISES_INDEX) await setDoc(doc(dbFs,'paises',id), PAISES_DB[id]);
+      // apaga do banco os países que foram removidos do roteiro
+      const todos=await getDocs(collection(dbFs,'paises'));
+      for(const d of todos.docs||[]) if(!PAISES_INDEX.includes(d.id)) await deleteDoc(doc(dbFs,'paises',d.id));
       pendingDet=false; novosIdsDet.clear();
       abaAtiva='detalhado';
       renderApp();
@@ -1688,7 +1691,9 @@ async function carregarDoFirestore(){
     Object.assign(PAISES_DB, novoDb);
     // Garante consistência: remove do índice ids sem dados e acrescenta países que não estão no índice.
     for(let i=PAISES_INDEX.length-1;i>=0;i--) if(!PAISES_DB[PAISES_INDEX[i]]) PAISES_INDEX.splice(i,1);
-    Object.keys(PAISES_DB).forEach(k=>{ if(!PAISES_INDEX.includes(k)) PAISES_INDEX.push(k); });
+    // Só sem índice salvo (nunca houve Aplicar) usa todos os países do banco. Com índice, ele manda:
+    // países removidos pelo usuário não podem voltar mesmo que o documento ainda exista.
+    if(!idxSnap.exists()) Object.keys(PAISES_DB).forEach(k=>{ if(!PAISES_INDEX.includes(k)) PAISES_INDEX.push(k); });
     if(metaSnap.exists()) Object.assign(META, metaSnap.data());
 
     // Vacinas
