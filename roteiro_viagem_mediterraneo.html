@@ -469,6 +469,29 @@ function reconstruirPaisDeCidades(paisId){
   p.fim=p.cid[p.cid.length-1].fim;
   recalcDias(p);
 }
+// Move uma cidade uma posição para cima/baixo dentro do país (dir: -1 ou +1).
+// O objeto da cidade é movido inteiro, então seus pontos de interesse (e fuso, transporte etc.) vão junto.
+// As datas são reencadeadas a partir do início do país preservando a duração de cada cidade, e a data de
+// cada ponto de interesse é deslocada junto com a da sua cidade. A duração total do país não muda.
+function moverCidade(paisId, ci, dir){
+  const p=PAISES_DB[paisId];
+  const nj=ci+dir;
+  if(!p || !p.cid || nj<0 || nj>=p.cid.length) return false;
+  [p.cid[ci], p.cid[nj]] = [p.cid[nj], p.cid[ci]];
+  const oldPaisFim=p.fim;
+  let cursor=p.ini;
+  p.cid.forEach(c=>{
+    const dur=duracaoCidade(c);
+    const delta=diasEntre(c.ini, cursor);
+    if(delta!==0) (c.poi||[]).forEach(poi=>{ if(poi.data) poi.data=addDias(poi.data, delta); });
+    c.ini=cursor; c.fim=addDias(cursor, dur);
+    cursor=c.fim;
+  });
+  p.fim=p.cid[p.cid.length-1].fim;
+  recalcDias(p);
+  propagarAPartirDe(paisId, diasEntre(oldPaisFim, p.fim));
+  return true;
+}
 // Migração: preenche ini/fim de cidades antigas que só tinham "dias" (dado legado),
 // encadeando a partir do início do país. Roda uma vez ao carregar os dados.
 function migrarDatasCidades(){
@@ -1186,6 +1209,8 @@ function pageRoteiroDetalhado(){
       const horarioRow=horarioEfetivo(paisId, c);
       const card=el(`<div class="ccard">
         <div class="ch" data-pais="${paisId}" data-ci="${ci}">
+          <button class="ordbtn" data-cmvup="${paisId}:${ci}" title="Mover cidade para cima" ${ci===0?'disabled':''}>↑</button>
+          <button class="ordbtn" data-cmvdown="${paisId}:${ci}" title="Mover cidade para baixo" ${ci===p.cid.length-1?'disabled':''}>↓</button>
           <span class="icn">📍</span>
           <input class="nm" placeholder="Nome da cidade" value="${c.nome}" data-cnome="${paisId}:${ci}">
           <span class="dl" style="font-family:var(--m);font-size:11px;color:var(--mut);white-space:nowrap">${fmtD(c.ini)} → ${fmtD(c.fim)}</span>
@@ -1246,6 +1271,21 @@ function pageRoteiroDetalhado(){
     if(e.target.dataset.mvdown){
       moverPais(e.target.dataset.mvdown, 1);
       marcarPendenteDet(); renderDet(capturarEstadoAberto());
+      return;
+    }
+    if(e.target.dataset.cmvup || e.target.dataset.cmvdown){
+      const subir=!!e.target.dataset.cmvup;
+      const[pid,ciS]=(subir?e.target.dataset.cmvup:e.target.dataset.cmvdown).split(':');
+      const ci=+ciS, dir=subir?-1:1;
+      const abertos=capturarEstadoAberto();
+      // acompanha o estado aberto/fechado das duas cidades trocadas
+      const a=pid+':'+ci, b=pid+':'+(ci+dir);
+      const aAb=abertos.cidades.has(a), bAb=abertos.cidades.has(b);
+      if(moverCidade(pid, ci, dir)){
+        abertos.cidades.delete(a); abertos.cidades.delete(b);
+        if(aAb) abertos.cidades.add(b); if(bAb) abertos.cidades.add(a);
+        marcarPendenteDet(); renderDet(abertos);
+      }
       return;
     }
     if(e.target.dataset.rm){
