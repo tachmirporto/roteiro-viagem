@@ -1704,6 +1704,11 @@ const firebaseConfig = {
 const fbApp = initializeApp(firebaseConfig);
 const dbFs = getFirestore(fbApp);
 
+// Esta versão usa coleções PRÓPRIAS (prefixo), separadas do roteiro original de 1 ano.
+const PFX='2027_';
+const doc=(a,...r)=> r.length ? fbDoc(a, PFX+r[0], ...r.slice(1)) : fbDoc(a);
+const collection=(db,c)=>fbCollection(db,PFX+c);
+
 let CUSTOS_EXTRAS = [];
 let GASTOS_REALIZADOS = [];
 
