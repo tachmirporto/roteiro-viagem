@@ -472,13 +472,14 @@ function reconstruirPaisDeCidades(paisId){
 // Move uma cidade uma posição para cima/baixo dentro do país (dir: -1 ou +1).
 // O objeto da cidade é movido inteiro, então seus pontos de interesse (e fuso, transporte etc.) vão junto.
 // As datas são reencadeadas a partir do início do país preservando a duração de cada cidade, e a data de
-// cada ponto de interesse é deslocada junto com a da sua cidade. A duração total do país não muda.
+// cada ponto de interesse é deslocada junto com a da sua cidade. O país (datas e dias) não muda.
 function moverCidade(paisId, ci, dir){
   const p=PAISES_DB[paisId];
   const nj=ci+dir;
   if(!p || !p.cid || nj<0 || nj>=p.cid.length) return false;
   [p.cid[ci], p.cid[nj]] = [p.cid[nj], p.cid[ci]];
-  const oldPaisFim=p.fim;
+  // O país NÃO muda (início, fim e dias ficam como estão, mesmo que já houvesse diferença entre as datas
+  // do país e das cidades — isso continua sinalizado com o aviso ⚠ no card). Só as cidades são reencadeadas.
   let cursor=p.ini;
   p.cid.forEach(c=>{
     const dur=duracaoCidade(c);
@@ -487,9 +488,6 @@ function moverCidade(paisId, ci, dir){
     c.ini=cursor; c.fim=addDias(cursor, dur);
     cursor=c.fim;
   });
-  p.fim=p.cid[p.cid.length-1].fim;
-  recalcDias(p);
-  propagarAPartirDe(paisId, diasEntre(oldPaisFim, p.fim));
   return true;
 }
 // Migração: preenche ini/fim de cidades antigas que só tinham "dias" (dado legado),
