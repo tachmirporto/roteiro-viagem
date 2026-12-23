@@ -469,6 +469,27 @@ function reconstruirPaisDeCidades(paisId){
   p.fim=p.cid[p.cid.length-1].fim;
   recalcDias(p);
 }
+// Move uma cidade uma posição para cima/baixo dentro do país (dir: -1 ou +1).
+// O objeto da cidade é movido inteiro, então seus pontos de interesse (e fuso, transporte etc.) vão junto.
+// As datas são reencadeadas a partir do início do país preservando a duração de cada cidade, e a data de
+// cada ponto de interesse é deslocada junto com a da sua cidade. O país (datas e dias) não muda.
+function moverCidade(paisId, ci, dir){
+  const p=PAISES_DB[paisId];
+  const nj=ci+dir;
+  if(!p || !p.cid || nj<0 || nj>=p.cid.length) return false;
+  [p.cid[ci], p.cid[nj]] = [p.cid[nj], p.cid[ci]];
+  // O país NÃO muda (início, fim e dias ficam como estão, mesmo que já houvesse diferença entre as datas
+  // do país e das cidades — isso continua sinalizado com o aviso ⚠ no card). Só as cidades são reencadeadas.
+  let cursor=p.ini;
+  p.cid.forEach(c=>{
+    const dur=duracaoCidade(c);
+    const delta=diasEntre(c.ini, cursor);
+    if(delta!==0) (c.poi||[]).forEach(poi=>{ if(poi.data) poi.data=addDias(poi.data, delta); });
+    c.ini=cursor; c.fim=addDias(cursor, dur);
+    cursor=c.fim;
+  });
+  return true;
+}
 // Migração: preenche ini/fim de cidades antigas que só tinham "dias" (dado legado),
 // encadeando a partir do início do país. Roda uma vez ao carregar os dados.
 function migrarDatasCidades(){
@@ -799,10 +820,12 @@ function pageCustos(){
   return wrap;
 }
 
+// Só mostra/soma vistos de países que ainda estão no roteiro (um país removido não pode quebrar a aba).
+const vistosAtivos=()=>VISTOS.filter(v=>!v.id||PAISES_DB[v.id]);
 function pageVistos(){
   const wrap=el(`<div><div class="info">ℹ️ Passaporte brasileiro entra sem visto na maioria dos destinos. Abaixo, os que exigem visto ou autorização prévia.</div><div class="sect">Países/autorizações que exigem controle</div><div id="vl"></div><div class="sect" style="margin-top:24px">Nômade Digital — países do roteiro com esse visto</div><div class="info">ℹ️ Avaliação considerando: CLT em empresa privada desde 06/12/2021, renda de R$12.000/mês, declarante de IR, e ~R$167.000 disponíveis (planilha recursos_financeiros) já no início da viagem. Levantamento feito em ago/2026 — regras de imigração mudam com frequência, confirme sempre no consulado antes de decidir. Alguns países aceitam poupança/patrimônio como alternativa à renda mensal quando ela não é suficiente — vale perguntar diretamente ao consulado nesses casos.</div><div id="nv"></div></div>`);
   const cont=wrap.querySelector('#vl'); let totalV=0;
-  VISTOS.forEach(v=>{
+  vistosAtivos().forEach(v=>{
     totalV+=v.custo;
     const nome = v.id ? PAISES_DB[v.id].nome : v.nomeCustom;
     const flag = v.id ? flagDe(v.id) : (v.flagCustom||'🌍');
@@ -1183,6 +1206,8 @@ function pageRoteiroDetalhado(){
       const horarioRow=horarioEfetivo(paisId, c);
       const card=el(`<div class="ccard">
         <div class="ch" data-pais="${paisId}" data-ci="${ci}">
+          <button class="ordbtn" data-cmvup="${paisId}:${ci}" title="Mover cidade para cima" ${ci===0?'disabled':''}>↑</button>
+          <button class="ordbtn" data-cmvdown="${paisId}:${ci}" title="Mover cidade para baixo" ${ci===p.cid.length-1?'disabled':''}>↓</button>
           <span class="icn">📍</span>
           <input class="nm" placeholder="Nome da cidade" value="${c.nome}" data-cnome="${paisId}:${ci}">
           <span class="dl" style="font-family:var(--m);font-size:11px;color:var(--mut);white-space:nowrap">${fmtD(c.ini)} → ${fmtD(c.fim)}</span>
@@ -1243,6 +1268,21 @@ function pageRoteiroDetalhado(){
     if(e.target.dataset.mvdown){
       moverPais(e.target.dataset.mvdown, 1);
       marcarPendenteDet(); renderDet(capturarEstadoAberto());
+      return;
+    }
+    if(e.target.dataset.cmvup || e.target.dataset.cmvdown){
+      const subir=!!e.target.dataset.cmvup;
+      const[pid,ciS]=(subir?e.target.dataset.cmvup:e.target.dataset.cmvdown).split(':');
+      const ci=+ciS, dir=subir?-1:1;
+      const abertos=capturarEstadoAberto();
+      // acompanha o estado aberto/fechado das duas cidades trocadas
+      const a=pid+':'+ci, b=pid+':'+(ci+dir);
+      const aAb=abertos.cidades.has(a), bAb=abertos.cidades.has(b);
+      if(moverCidade(pid, ci, dir)){
+        abertos.cidades.delete(a); abertos.cidades.delete(b);
+        if(aAb) abertos.cidades.add(b); if(bAb) abertos.cidades.add(a);
+        marcarPendenteDet(); renderDet(abertos);
+      }
       return;
     }
     if(e.target.dataset.rm){
@@ -1516,6 +1556,9 @@ function pageRoteiroDetalhado(){
       await setDoc(doc(dbFs,'config','meta'), META);
       await setDoc(doc(dbFs,'config','paises_index'), {ordem: PAISES_INDEX});
       for(const id of PAISES_INDEX) await setDoc(doc(dbFs,'paises',id), PAISES_DB[id]);
+      // apaga do banco os países que foram removidos do roteiro
+      const todos=await getDocs(collection(dbFs,'paises'));
+      for(const d of todos.docs||[]) if(!PAISES_INDEX.includes(d.id)) await deleteDoc(doc(dbFs,'paises',d.id));
       pendingDet=false; novosIdsDet.clear();
       abaAtiva='detalhado';
       renderApp();
@@ -1567,14 +1610,14 @@ function pageRoteiroDetalhado(){
     });
     TRENS.forEach(t=>{ totalGeral+=t.brl; custoRows.push(["Trem", `${t.origem} → ${t.destino}`, t.noturno?"noturno":"diurno", t.brl]); });
     CUSTOS_EXTRAS.forEach(c=>{ totalGeral+=(c.valor||0); custoRows.push(["Extra", c.descricao, c.data||"", c.valor||0]); });
-    VISTOS.forEach(v=>{ totalGeral+=(v.custo||0); custoRows.push(["Visto", PAISES_DB[v.id]?PAISES_DB[v.id].nome:v.id, v.forma, v.custo]); });
+    vistosAtivos().forEach(v=>{ totalGeral+=(v.custo||0); custoRows.push(["Visto", PAISES_DB[v.id]?PAISES_DB[v.id].nome:v.id, v.forma, v.custo]); });
     custoRows.push(["","","TOTAL GERAL", totalGeral]);
     custoRows.push(["","","Orçamento", META.orcamento]);
     custoRows.push(["","","Margem", META.orcamento-totalGeral]);
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(custoRows), "Custos");
 
     const vistoRows=[["País","Prazo/Validade","Forma","Custo (R$)","Alerta"]];
-    VISTOS.forEach(v=>vistoRows.push([v.id?(PAISES_DB[v.id]?PAISES_DB[v.id].nome:v.id):v.nomeCustom, v.prazo, v.forma, v.custo, v.alerta||""]));
+    vistosAtivos().forEach(v=>vistoRows.push([v.id?(PAISES_DB[v.id]?PAISES_DB[v.id].nome:v.id):v.nomeCustom, v.prazo, v.forma, v.custo, v.alerta||""]));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(vistoRows), "Vistos");
 
     const FIT_TXT={sim:'Encaixa',parcial:'Perto do limite',nao:'Não encaixa',indef:'Depende de outro critério'};
@@ -1627,6 +1670,9 @@ function atualizarHeader(){
   hd.textContent=`${fmtD(META.inicio)} → ${fmtD(META.fim)} (viagem termina ${fmtD(ultimoFim)}, ${buffer}d de buffer) · ${totalDestinos} destinos · Orçamento R$${(META.orcamento/1000).toFixed(0)}mil`;
 }
 
+function setStatusCarga(msg){
+  const pg=$('#pages'); if(pg) pg.innerHTML=`<div class="pg on"><div class="info">⏳ ${msg}</div></div>`;
+}
 function renderApp(){
   atualizarHeader();
   const tabsEl=$('#tabs'), pagesEl=$('#pages');
@@ -1637,7 +1683,8 @@ function renderApp(){
     tab.onclick=()=>{abaAtiva=id;document.querySelectorAll('.tab').forEach(t=>t.classList.remove('on'));document.querySelectorAll('.pg').forEach(p=>p.classList.remove('on'));tab.classList.add('on');$('#pg-'+id).classList.add('on')};
     tabsEl.appendChild(tab);
     const pg=el(`<div class="pg ${isOn?'on':''}" id="pg-${id}"></div>`);
-    pg.appendChild(fn());
+    try{ pg.appendChild(fn()); }
+    catch(err){ console.error('Erro ao montar aba',id,err); pg.appendChild(el(`<div class="info"><b>⚠ Erro ao montar esta aba:</b> ${String(err&&err.message||err)}</div>`)); }
     pagesEl.appendChild(pg);
   });
 }
@@ -1679,6 +1726,9 @@ async function carregarDoFirestore(){
     }
     Object.keys(PAISES_DB).forEach(k=>delete PAISES_DB[k]);
     Object.assign(PAISES_DB, novoDb);
+    // O índice salvo manda: tira ids sem dados e nunca recoloca país removido que ainda exista no banco.
+    for(let i=PAISES_INDEX.length-1;i>=0;i--) if(!PAISES_DB[PAISES_INDEX[i]]) PAISES_INDEX.splice(i,1);
+    if(!idxSnap.exists()) Object.keys(PAISES_DB).forEach(k=>{ if(!PAISES_INDEX.includes(k)) PAISES_INDEX.push(k); });
     if(metaSnap.exists()) Object.assign(META, metaSnap.data());
     // Migração única: o banco ainda guardava o orçamento antigo (R$160.000) — atualiza para o valor atual (R$200.000).
     if(META.orcamento===160000){
@@ -1738,6 +1788,7 @@ async function semear(){
 }
 
 (async()=>{
+  setStatusCarga('Carregando roteiro…');
   await carregarDoFirestore();
   migrarDatasCidades();
   renderApp();
